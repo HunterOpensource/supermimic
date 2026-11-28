@@ -27,12 +27,14 @@ Available task IDs:
 
 - `SuperMimic-GenCoord-G1` — generalized coordinates representation
 - `SuperMimic-MaxCoord-G1` — maximal coordinates representation
+- `SuperMimic-GenCoord-Hunter130` — generalized coordinates representation
+- `SuperMimic-MaxCoord-Hunter130` — maximal coordinates representation
 
 Train a world model and policy:
 
 ```bash
 CUDA_VISIBLE_DEVICES=<GPU_ID> uv run src/supermimic/scripts/train.py \
-  <TASK_ID> --runner.run_name <description>
+  <TASK_ID> --runner.run-name <description>
 ```
 
 Play back a trained model:

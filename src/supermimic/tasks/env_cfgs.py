@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Literal, cast
 
 import mjlab.envs.mdp as mdp
 import torch
@@ -10,7 +10,7 @@ from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
 from mjlab.managers import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.tasks.tracking.config.g1.env_cfgs import unitree_g1_flat_tracking_env_cfg
-from mjlab.tasks.tracking.mdp.commands import MotionCommand
+from mjlab.tasks.tracking.mdp.commands import MotionCommand, MotionCommandCfg
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 
 from supermimic.representations import (
@@ -19,8 +19,11 @@ from supermimic.representations import (
   motion_anchor_window,
   motion_goal_window,
 )
+from supermimic.tasks.hunter130 import hunter130_tracking_env_cfg
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
+
+type RobotName = Literal["unitree_g1", "hunter130"]
 
 
 def _make_asset_obs_fn(attr_name: str, *, subtract_origins: bool = False):
@@ -159,11 +162,17 @@ def _goal_obs_group() -> ObservationGroupCfg:
   )
 
 
-def gencoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
-  """Create generalized-coordinate world model environment configuration based on G1 tracking."""
-  cfg = unitree_g1_flat_tracking_env_cfg(play=play)
+def gencoord_env_cfg(
+  play: bool = False, *, robot: RobotName = "unitree_g1"
+) -> ManagerBasedRlEnvCfg:
+  """Create a generalized-coordinate world-model tracking config."""
+  cfg = (
+    hunter130_tracking_env_cfg(play)
+    if robot == "hunter130"
+    else unitree_g1_flat_tracking_env_cfg(play=play)
+  )
 
-  cfg.commands["motion"].anchor_body_name = "pelvis"
+  cast(MotionCommandCfg, cfg.commands["motion"]).anchor_body_name = "pelvis"
 
   cfg.observations["actor"] = _sensor_actor_group()
 
@@ -200,13 +209,15 @@ def gencoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   return cfg
 
 
-def maxcoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+def maxcoord_env_cfg(
+  play: bool = False, *, robot: RobotName = "unitree_g1"
+) -> ManagerBasedRlEnvCfg:
   """Create maximal-coordinate world model environment configuration.
 
   Extends the base gencoord_env_cfg by replacing the full_state and goal
   observation groups with per-body maximal coordinate versions.
   """
-  cfg = gencoord_env_cfg(play=play)
+  cfg = gencoord_env_cfg(play=play, robot=robot)
 
   # Override full state: per-body maximal coordinates
   # Layout: [body_pos(B*3), body_quat(B*4), body_lin_vel(B*3), body_ang_vel(B*3)]
