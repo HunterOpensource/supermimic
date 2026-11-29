@@ -20,10 +20,17 @@ from supermimic.representations import (
   motion_goal_window,
 )
 from supermimic.tasks.hunter130 import hunter130_tracking_env_cfg
+from supermimic.tasks.hunter130s import hunter130s_tracking_env_cfg
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
-type RobotName = Literal["unitree_g1", "hunter130"]
+type RobotName = Literal["unitree_g1", "hunter130s", "hunter130"]
+
+_BASE_ENV_CFG = {
+  "unitree_g1": unitree_g1_flat_tracking_env_cfg,
+  "hunter130s": hunter130s_tracking_env_cfg,
+  "hunter130": hunter130_tracking_env_cfg,
+}
 
 
 def _make_asset_obs_fn(attr_name: str, *, subtract_origins: bool = False):
@@ -166,11 +173,7 @@ def gencoord_env_cfg(
   play: bool = False, *, robot: RobotName = "unitree_g1"
 ) -> ManagerBasedRlEnvCfg:
   """Create a generalized-coordinate world-model tracking config."""
-  cfg = (
-    hunter130_tracking_env_cfg(play)
-    if robot == "hunter130"
-    else unitree_g1_flat_tracking_env_cfg(play=play)
-  )
+  cfg = _BASE_ENV_CFG[robot](play=play)
 
   cast(MotionCommandCfg, cfg.commands["motion"]).anchor_body_name = "pelvis"
 

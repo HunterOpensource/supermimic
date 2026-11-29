@@ -44,7 +44,7 @@ jobs:
       - name: Checkout mjlab
         uses: actions/checkout@v4
         with:
-          repository: HybridRobotics/mjlab_research
+          repository: HunterOpensource/mjlab_research
           path: mjlab_research
       - name: Setup uv
         uses: astral-sh/setup-uv@v6

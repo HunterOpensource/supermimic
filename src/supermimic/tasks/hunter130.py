@@ -12,7 +12,7 @@ def has_hunter130_assets() -> bool:
   )
 
 
-def hunter130_tracking_env_cfg(play: bool) -> ManagerBasedRlEnvCfg:
+def hunter130_tracking_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   if not has_hunter130_assets():
     raise RuntimeError("Hunter130 requires mjlab with Hunter130 in its asset zoo.")
 
@@ -24,6 +24,7 @@ def hunter130_tracking_env_cfg(play: bool) -> ManagerBasedRlEnvCfg:
   assert isinstance(joint_action, JointPositionActionCfg)
   joint_action.scale = robot_assets["HUNTER130_ACTION_SCALE"].copy()
 
+  # The original Hunter130 body has single-mesh feet.
   cfg.events["foot_friction"].params[
     "asset_cfg"
   ].geom_names = r"^(left|right)_foot_collision$"

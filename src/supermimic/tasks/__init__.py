@@ -4,12 +4,15 @@ from mjlab.tasks.registry import list_tasks, load_rl_cfg, register_mjlab_task
 
 from .env_cfgs import RobotName, gencoord_env_cfg, maxcoord_env_cfg
 from .hunter130 import has_hunter130_assets
+from .hunter130s import has_hunter130s_assets
 
 # We reuse the RL config from the base tracking task
 BASE_TASK_ID = "Mjlab-Tracking-Flat-Unitree-G1"
 
 _registered = set(list_tasks())
 _robot_suffixes: dict[RobotName, str] = {"unitree_g1": "G1"}
+if has_hunter130s_assets():
+  _robot_suffixes["hunter130s"] = "Hunter130S"
 if has_hunter130_assets():
   _robot_suffixes["hunter130"] = "Hunter130"
 for _robot, _suffix in _robot_suffixes.items():
