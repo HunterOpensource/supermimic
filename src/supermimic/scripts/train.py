@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import mjlab.tasks  # noqa: F401
 import tyro
@@ -30,6 +31,8 @@ class TrainConfig:
   device: str | None = None
   registry_name: str | None = "supermimic/wandb-registry-motions/lafan_run1_subject5"
   motion_file: str | None = None
+  checkpoint_dir: Path | None = None
+  """Initialize model weights from a local checkpoint directory."""
 
   @staticmethod
   def from_task(task_id: str) -> "TrainConfig":
@@ -58,6 +61,14 @@ def main() -> None:
     default=TrainConfig.from_task(chosen_task),
     config=mjlab.TYRO_FLAGS,
   )
+
+  checkpoint_dir = args.checkpoint_dir
+  if checkpoint_dir is not None:
+    if args.runner.wandb_run_path is not None:
+      raise SystemExit("Choose either --checkpoint-dir or --runner.wandb-run-path.")
+    checkpoint_dir = checkpoint_dir.expanduser()
+    if not checkpoint_dir.is_dir():
+      raise SystemExit(f"Checkpoint directory does not exist: {checkpoint_dir}")
 
   device = setup_device(args.device)
   print(f"[INFO] Loading environment: {chosen_task}")
@@ -102,6 +113,8 @@ def main() -> None:
     device=device,
   )
 
+  if checkpoint_dir is not None:
+    runner.load_local_weights(checkpoint_dir)
   runner.run()
 
 

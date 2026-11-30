@@ -254,6 +254,24 @@ class SuperMimicRunner:
       device=device,
     )
 
+  def load_local_weights(self, checkpoint_dir: Path) -> None:
+    """Initialize the models from the weights written by a previous run."""
+    learner = self.policy_learner
+    world_model = torch.load(
+      checkpoint_dir / "world_model.pt", map_location="cpu", weights_only=True
+    )
+    actor = torch.load(
+      checkpoint_dir / "actor.pt", map_location="cpu", weights_only=True
+    )
+    if isinstance(learner, ActorCriticPolicyLearner):
+      critic = torch.load(
+        checkpoint_dir / "critic.pt", map_location="cpu", weights_only=True
+      )
+      learner.critic.load_state_dict(critic)
+    self._wm.load_bundle(world_model)
+    learner.actor.load_state_dict(actor)
+    print(f"[INFO] Loaded model weights from {checkpoint_dir}")
+
   def _init_common(self) -> None:
     wm = build_world_model(self.cfg, self.env, self.device)
     self._wm = wm
@@ -647,7 +665,7 @@ class SuperMimicRunner:
         policy_learn_time = 0
         num_collected_steps = 0
 
-      if step % self.cfg.save_interval == 0:
+      if step % self.cfg.save_interval == 0 or step + 1 == self.cfg.max_iterations:
         assert wandb.run is not None  # _init_wandb ran before the loop
         # The previous version must be logged before its files are overwritten.
         if upload is not None:
