@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Literal, cast
 
 import mjlab.envs.mdp as mdp
@@ -24,12 +25,13 @@ from supermimic.tasks.hunter130s import hunter130s_tracking_env_cfg
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
-type RobotName = Literal["unitree_g1", "hunter130s", "hunter130"]
+type RobotName = Literal["unitree_g1", "hunter130s", "hunter130", "hunter130_25dof"]
 
 _BASE_ENV_CFG = {
   "unitree_g1": unitree_g1_flat_tracking_env_cfg,
   "hunter130s": hunter130s_tracking_env_cfg,
   "hunter130": hunter130_tracking_env_cfg,
+  "hunter130_25dof": partial(hunter130_tracking_env_cfg, fixed_wrists=True),
 }
 
 

@@ -3,7 +3,7 @@
 from mjlab.tasks.registry import list_tasks, load_rl_cfg, register_mjlab_task
 
 from .env_cfgs import RobotName, gencoord_env_cfg, maxcoord_env_cfg
-from .hunter130 import has_hunter130_assets
+from .hunter130 import has_hunter130_25dof_assets, has_hunter130_assets
 from .hunter130s import has_hunter130s_assets
 
 # We reuse the RL config from the base tracking task
@@ -15,6 +15,8 @@ if has_hunter130s_assets():
   _robot_suffixes["hunter130s"] = "Hunter130S"
 if has_hunter130_assets():
   _robot_suffixes["hunter130"] = "Hunter130"
+if has_hunter130_25dof_assets():
+  _robot_suffixes["hunter130_25dof"] = "Hunter130-25DoF"
 for _robot, _suffix in _robot_suffixes.items():
   for _representation, _env_cfg in (
     ("GenCoord", gencoord_env_cfg),

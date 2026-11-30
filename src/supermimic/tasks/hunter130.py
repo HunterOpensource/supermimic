@@ -12,17 +12,32 @@ def has_hunter130_assets() -> bool:
   )
 
 
-def hunter130_tracking_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
-  if not has_hunter130_assets():
+def has_hunter130_25dof_assets() -> bool:
+  return hasattr(robots, "get_hunter130_25dof_robot_cfg") and hasattr(
+    robots, "HUNTER130_25DOF_ACTION_SCALE"
+  )
+
+
+def hunter130_tracking_env_cfg(
+  play: bool = False, *, fixed_wrists: bool = False
+) -> ManagerBasedRlEnvCfg:
+  has_assets = has_hunter130_25dof_assets if fixed_wrists else has_hunter130_assets
+  if not has_assets():
     raise RuntimeError("Hunter130 requires mjlab with Hunter130 in its asset zoo.")
 
   cfg = unitree_g1_flat_tracking_env_cfg(play=play)
   robot_assets = vars(robots)
-  cfg.scene.entities["robot"] = robot_assets["get_hunter130_robot_cfg"]()
+  if fixed_wrists:
+    robot_cfg = robot_assets["get_hunter130_25dof_robot_cfg"]
+    action_scale = robot_assets["HUNTER130_25DOF_ACTION_SCALE"]
+  else:
+    robot_cfg = robot_assets["get_hunter130_robot_cfg"]
+    action_scale = robot_assets["HUNTER130_ACTION_SCALE"]
+  cfg.scene.entities["robot"] = robot_cfg()
 
   joint_action = cfg.actions["joint_pos"]
   assert isinstance(joint_action, JointPositionActionCfg)
-  joint_action.scale = robot_assets["HUNTER130_ACTION_SCALE"].copy()
+  joint_action.scale = action_scale.copy()
 
   # The original Hunter130 body has single-mesh feet.
   cfg.events["foot_friction"].params[
