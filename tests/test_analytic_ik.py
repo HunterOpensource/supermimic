@@ -138,6 +138,47 @@ def test_matches_forward_kinematics(g1: G1) -> None:
     assert (qv.double() - torch.from_numpy(qd))[clear].abs().max() < 10 * tol
 
 
+def test_single_hinge_recovers_angle_and_rate() -> None:
+  model = mujoco.MjModel.from_xml_string("""
+    <mujoco>
+      <worldbody>
+        <body name="root">
+          <freejoint/>
+          <geom size=".1"/>
+          <body name="hinge_link" pos="0 0 1" euler="10 -20 30">
+            <joint name="hinge" axis="1 2 -3" ref="25" range="-120 140"/>
+            <geom size=".1"/>
+            <body name="tracked_tip" pos="0 0 1" euler="-20 10 5"/>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+  """)
+  data = mujoco.MjData(model)
+  joint = model.joint("hinge")
+  data.qpos[3:7] = np.array([1.0, 2.0, -3.0, 4.0]) / math.sqrt(30)
+  data.qvel[3:6] = [0.1, -0.2, 0.3]
+  data.qpos[joint.qposadr[0]] = -1.1
+  data.qvel[joint.dofadr[0]] = 0.7
+  mujoco.mj_forward(model, data)
+
+  bodies = [model.body("root").id, model.body("tracked_tip").id]
+  ik = AnalyticIK(
+    model,
+    torch.arange(model.nbody),
+    torch.tensor(joint.qposadr),
+    torch.tensor(bodies),
+    "cpu",
+    torch.float64,
+  )
+  rots = torch.from_numpy(data.xmat[bodies].reshape(1, 2, 3, 3))
+  avels = torch.from_numpy(data.cvel[None, bodies, :3])
+  angles, rates = ik(rots, avels)
+  torch.testing.assert_close(angles, torch.tensor([[-1.1]], dtype=torch.float64))
+  torch.testing.assert_close(rates, torch.tensor([[0.7]], dtype=torch.float64))
+  _backward_is_bounded(ik, rots, avels)
+
+
 def test_limits_pick_the_branch_and_the_turn(g1: G1) -> None:
   """Shoulder pitch swings past -pi and wrist pitch past pi/2: the encoder
   reports each angle inside its joint's range, so must the solve."""

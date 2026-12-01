@@ -1,14 +1,15 @@
 """Analytic inverse kinematics: joint angles and rates from tracked body poses.
 
-Between a tracked parent and child sit two or three hinges. Moving each fixed
+Between a tracked parent and child sit one to three hinges. Moving each fixed
 link rotation Q left through the hinges (``Q R_a(t) = R_{Qa}(t) Q``) gives
 ``R_p^T R_c = R_{b1}(t1) R_{b2}(t2) [R_{b3}(t3)] Y``, with ``b_i`` the hinge axes
 in the parent frame at the zero pose and ``Y`` the fixed rotations' product. In
 the frame ``X`` with columns ``b1, b2, b1 x b2``, with ``A = X`` and ``B = Y^T X``,
 every chain is one XYZ Euler product ``E = (R_p A)^T (R_c B) = R_x(u1) R_y(u2) R_z(u3)``
-with ``t = sign * u`` (``u3 = 0`` on two joints; ``sign`` flips a third axis
+with ``t = sign * u`` (unused angles are zero; ``sign`` flips a third axis
 opposite ``b1 x b2``), and the relative angular velocity in that frame is
 ``(R_p A)^T (w_c - w_p) = u1' x + u2' R_x(u1) y + u3' E z``.
+On a one-hinge chain, ``b2`` is any unit axis perpendicular to ``b1``.
 """
 
 from __future__ import annotations
@@ -50,9 +51,17 @@ def _reduce(mj_model: mujoco.MjModel, body: int, row_of: dict, col_of: dict):
     if (joint := int(mj_model.body_jntadr[link])) >= 0:
       axes.append(y @ torch.from_numpy(mj_model.jnt_axis[joint]).double())
       joints.append(joint)
-  x = torch.stack([axes[0], axes[1], torch.linalg.cross(axes[0], axes[1])])
-
   k = len(joints)
+  first = axes[0]
+  if k == 1:
+    # A single hinge fixes the x axis. Complete the frame with a perpendicular
+    # chosen from the coordinate axis least aligned with the hinge.
+    basis = torch.eye(3, dtype=first.dtype)[first.abs().argmin()]
+    second = torch.nn.functional.normalize(torch.linalg.cross(first, basis), dim=0)
+  else:
+    second = axes[1]
+  x = torch.stack([first, second, torch.linalg.cross(first, second)])
+
   qadr = [int(mj_model.jnt_qposadr[j]) for j in joints]
   sign, qpos0, lo, hi = torch.zeros(4, 3, dtype=torch.float64)
   sign[:k] = 1.0
@@ -93,7 +102,7 @@ class AnalyticIK:
       torch.stack(t).to(device, dtype) for t in (a, b, sign, qpos0, lo, hi)
     )
     self.three = self.sign[:, 2] != 0
-    # qj column of each (chain, slot); -1 on the unused slot of a two-joint chain.
+    # qj column of each (chain, slot), with -1 for unused slots.
     slot_col = torch.tensor(cols).flatten()
     self.perm = slot_col.argsort()[slot_col.lt(0).sum() :].to(device)
 
@@ -113,7 +122,8 @@ class AnalyticIK:
     dw = avels[..., self.child, :] - avels[..., self.parent, :]
     w = small_matmul(p, dw[..., None])[..., 0]
 
-    # Two joints: column y of E is (0, cos u1, sin u1), row x is (cos u2, 0, sin u2).
+    # One or two joints: column y is (0, cos u1, sin u1). For two joints, row x
+    # is (cos u2, 0, sin u2); the second slot is otherwise unused.
     u1_xy = _atan2(e[..., 2, 1], e[..., 1, 1], damp)
     u2_xy = _atan2(e[..., 0, 2], e[..., 0, 0], damp)
     # Three joints: E_xz = sin u2; below it column z is cos u2 (-sin u1, cos u1)
