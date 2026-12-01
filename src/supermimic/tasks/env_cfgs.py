@@ -25,11 +25,14 @@ from supermimic.tasks.hunter130s import hunter130s_tracking_env_cfg
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
-type RobotName = Literal["unitree_g1", "hunter130s", "hunter130", "hunter130_25dof"]
+type RobotName = Literal[
+  "unitree_g1", "hunter130s", "hunter130_25dof", "hunter130_29dof", "hunter130"
+]
 
 _BASE_ENV_CFG = {
   "unitree_g1": unitree_g1_flat_tracking_env_cfg,
   "hunter130s": hunter130s_tracking_env_cfg,
+  "hunter130_29dof": hunter130_tracking_env_cfg,
   "hunter130": hunter130_tracking_env_cfg,
   "hunter130_25dof": partial(hunter130_tracking_env_cfg, fixed_wrists=True),
 }

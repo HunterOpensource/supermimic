@@ -4,6 +4,7 @@ from mjlab.asset_zoo import robots
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.tasks.tracking.config.g1.env_cfgs import unitree_g1_flat_tracking_env_cfg
+from mjlab.tasks.tracking.mdp import MotionCommandCfg
 
 
 def has_hunter130_assets() -> bool:
@@ -34,6 +35,18 @@ def hunter130_tracking_env_cfg(
     robot_cfg = robot_assets["get_hunter130_robot_cfg"]
     action_scale = robot_assets["HUNTER130_ACTION_SCALE"]
   cfg.scene.entities["robot"] = robot_cfg()
+
+  if fixed_wrists:
+    motion = cfg.commands["motion"]
+    assert isinstance(motion, MotionCommandCfg)
+    motion.body_names = tuple(
+      name.replace("_wrist_yaw_link", "_wrist_roll_link") for name in motion.body_names
+    )
+    ee_params = cfg.terminations["ee_body_pos"].params
+    ee_params["body_names"] = tuple(
+      name.replace("_wrist_yaw_link", "_wrist_roll_link")
+      for name in ee_params["body_names"]
+    )
 
   joint_action = cfg.actions["joint_pos"]
   assert isinstance(joint_action, JointPositionActionCfg)

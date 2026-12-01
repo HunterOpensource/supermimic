@@ -27,8 +27,10 @@ Available task IDs:
 
 - `SuperMimic-GenCoord-G1` — generalized coordinates representation
 - `SuperMimic-MaxCoord-G1` — maximal coordinates representation
-- `SuperMimic-GenCoord-Hunter130` — generalized coordinates representation
-- `SuperMimic-MaxCoord-Hunter130` — maximal coordinates representation
+- `SuperMimic-GenCoord-Hunter130-25DoF` — generalized coordinates representation
+- `SuperMimic-MaxCoord-Hunter130-25DoF` — maximal coordinates representation
+- `SuperMimic-GenCoord-Hunter130-29DoF` — generalized coordinates representation
+- `SuperMimic-MaxCoord-Hunter130-29DoF` — maximal coordinates representation
 - `SuperMimic-GenCoord-Hunter130S` — generalized coordinates representation
 - `SuperMimic-MaxCoord-Hunter130S` — maximal coordinates representation
 

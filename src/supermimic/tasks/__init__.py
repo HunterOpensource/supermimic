@@ -14,6 +14,7 @@ _robot_suffixes: dict[RobotName, str] = {"unitree_g1": "G1"}
 if has_hunter130s_assets():
   _robot_suffixes["hunter130s"] = "Hunter130S"
 if has_hunter130_assets():
+  _robot_suffixes["hunter130_29dof"] = "Hunter130-29DoF"
   _robot_suffixes["hunter130"] = "Hunter130"
 if has_hunter130_25dof_assets():
   _robot_suffixes["hunter130_25dof"] = "Hunter130-25DoF"

@@ -41,7 +41,9 @@ class TrainConfig:
       env=env_cfg,
       runner=SuperMimicRunnerCfg(),
     )
-    if task_id.endswith(("-Hunter130", "-Hunter130S", "-Hunter130-25DoF")):
+    if task_id.endswith(
+      ("-Hunter130", "-Hunter130S", "-Hunter130-25DoF", "-Hunter130-29DoF")
+    ):
       cfg.registry_name = None
     return cfg
 
