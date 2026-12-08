@@ -1,0 +1,20 @@
+# Hunter130S fine-tuning with 250 steps of fall recovery.
+robot: hunter130s
+num_envs: 4096
+iterations: 100000
+bptt_batch_size: 4096
+ppo_minibatch: 4096
+rsi: true
+rsi_recovery_fraction: 0.4
+rsi_delay_steps: 250
+save_interval: 2500
+eval_interval: 250
+wm:
+  batch_size: 4096
+discriminator:
+  learning_rate: 8.0e-05
+  batch_size: 4096
+  updates: 1
+  policy_target: -0.8
+reward:
+  amp_style: 0.5

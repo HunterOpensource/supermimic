@@ -1,0 +1,16 @@
+# Hunter130S gait training with reference-state initialization.
+robot: hunter130s
+num_envs: 4096
+iterations: 50000
+bptt_batch_size: 4096
+ppo_minibatch: 4096
+rsi: true
+save_interval: 250
+eval_interval: 250
+wm:
+  batch_size: 4096
+discriminator:
+  learning_rate: 8.0e-05
+  batch_size: 4096
+  updates: 1
+  policy_target: -0.8

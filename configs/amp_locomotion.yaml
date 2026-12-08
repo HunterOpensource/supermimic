@@ -1,0 +1,5 @@
+# Reward overrides for the default locomotion task.
+reward:
+  feet_slip: 0.1
+  lin_sigma: 0.5
+  yaw_sigma: 0.5
