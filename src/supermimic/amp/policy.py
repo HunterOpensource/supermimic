@@ -4,22 +4,22 @@ import math
 
 import torch
 from mjlab.utils.lab_api.math import quat_apply
-from rsl_rl.modules import EmpiricalNormalization
 from tensordict import TensorDict
 from torch import nn
 
 from supermimic.amp.config import AmpConfig
 from supermimic.amp.discriminator import Discriminator, style_reward
 from supermimic.amp.features import AmpFeatures
+from supermimic.amp.rollout_graph import RolloutGraph
 from supermimic.learners.learner_utils import _optimize_step
 from supermimic.learners.policy_learner import gae_returns
-from supermimic.models import Dynamics, build_mlp
+from supermimic.models import Dynamics, _CudaGraphNormalization, build_mlp
 
 
 class VelocityActor(nn.Module):
   def __init__(self, sensor_dim: int, num_actions: int, cfg: AmpConfig):
     super().__init__()
-    self.normalizer = EmpiricalNormalization(sensor_dim, eps=0.1)
+    self.normalizer = _CudaGraphNormalization(sensor_dim, eps=0.1)
     self.mlp = build_mlp(
       sensor_dim * cfg.history_length + 3, cfg.actor_hidden_dims, num_actions
     )
@@ -136,20 +136,25 @@ class LocomotionReward:
     cfg = self.cfg
     bodies = self.features.world_bodies(aux, rep)
     twist = self.features.heading_twist(aux, rep, bodies)
-    lin_error = (twist[:, :2] - command[:, :2]).square().sum(-1) + twist[:, 2].square()
-    ang_error = (twist[:, 5] - command[:, 2]).square() + twist[:, 3:5].square().sum(-1)
+    lin_error = (twist[..., :2] - command[..., :2]).square().sum(-1) + twist[
+      ..., 2
+    ].square()
+    ang_error = (twist[..., 5] - command[..., 2]).square() + twist[
+      ..., 3:5
+    ].square().sum(-1)
     lin = (-lin_error / cfg.lin_sigma**2).exp()
     yaw = (-ang_error / cfg.yaw_sigma**2).exp()
-    height = (-(rep[:, 0] - self.nominal_height).square() / cfg.height_sigma**2).exp()
+    height = (-(rep[..., 0] - self.nominal_height).square() / cfg.height_sigma**2).exp()
     torso = self.features.torso_frame(aux, rep, bodies)[0]
-    up = rep.new_tensor([0.0, 0.0, 1.0]).expand_as(torso[:, :3])
-    upright = quat_apply(torso, up)[:, 2].clamp(0.0, 1.0).square()
+    up = torch.zeros_like(torso[..., :3])
+    up[..., 2] = 1.0
+    upright = quat_apply(torso, up)[..., 2].clamp(0.0, 1.0).square()
     if recovering is not None:
       lin = lin.masked_fill(recovering, 0.0)
       yaw = yaw.masked_fill(recovering, 0.0)
       height = torch.where(recovering, cfg.recovery_height_scale * height, height)
     rate = (action - previous).square().mean(-1)
-    q = rep[:, 10 : 10 + len(self.limits)]
+    q = rep[..., 10 : 10 + len(self.limits)]
     limits = (q - self.limits[:, 1]).relu() + (self.limits[:, 0] - q).relu()
     reward = (
       cfg.tracking_lin_vel * lin
@@ -163,7 +168,7 @@ class LocomotionReward:
     if cfg.feet_slip:
       _, v = self.features.feet(aux, rep, self.sole_offsets, bodies)
       support = self.contact_strength(aux, rep, bodies) if contact is None else contact
-      moving = (command[:, :2].norm(dim=-1) + command[:, 2].abs()) > 0.1
+      moving = (command[..., :2].norm(dim=-1) + command[..., 2].abs()) > 0.1
       slip = (support * v[..., :2].square().sum(-1)).sum(-1)
       reward = reward - cfg.feet_slip * slip * moving
     if cfg.torque:
@@ -197,7 +202,7 @@ class Imagination:
     delay = context[:, -1:].bool()
     cohort, elapsed = start.get("recovery_mask"), start.get("recovery_elapsed")
     budget = self.task.recovery_budget
-    current = self.features(rep) if self.discriminator is not None else None
+    initial_rep = rep
     frames = []
     for _ in range(horizon):
       critic = value_input(
@@ -207,36 +212,15 @@ class Imagination:
       applied = torch.where(delay, previous, action)
       aux, rep = self.dynamics(rep, applied, aux, context)
       done = self.task.failure(rep)
-      recovering = None
-      style_command = command
+      fields = {"critic": critic, "rep": rep, "aux": aux, "action": action}
       if budget:
         elapsed, grace = advance_recovery(
           self.task.fallen(rep), cohort, elapsed, budget
         )
         done = done.masked_fill(grace, 0.0).masked_fill(elapsed == budget, 1.0)
-        recovering = elapsed > 0
-        style_command = command.masked_fill(recovering[:, None], 0.0)
-      style = torch.zeros_like(rep[:, 0])
-      if self.discriminator is not None:
-        successor = self.features(rep)
-        pair = self.features.pair(current, successor, style_command, recovering)
-        style = style_reward(self.discriminator(pair))
-        current = successor
-      reward = self.task.task(
-        aux, rep, command, action, previous, recovering=recovering
-      )
-      # Immediate fall transitions keep tracking/style scores but earn no alive bonus.
-      reward = self.rep.dt * (
-        reward
-        - (self.task.cfg.alive + self.task.cfg.fall_penalty) * done
-        + amp_weight * style
-      )
-      frames.append(
-        TensorDict(
-          {"critic": critic, "reward": reward, "done": done, "style": style},
-          batch_size=rep.shape[:1],
-        )
-      )
+        fields["recovering"] = elapsed > 0
+      fields["done"] = done
+      frames.append(TensorDict(fields, batch_size=rep.shape[:1]))
       sensor = self.rep.compute_actor_sensor(
         rep,
         context,
@@ -259,9 +243,46 @@ class Imagination:
       )
       history = history_step(history, sensor)
       previous = action
-    return torch.stack(frames), value_input(
+    last = value_input(
       rep, command, context, previous, self.task.recovery_value(cohort, elapsed)
     )
+    # Rewards do not feed back into the dynamics unroll. Evaluate all steps together.
+    rollout = torch.stack(frames)
+    done = rollout["done"]
+    recovering = rollout.get("recovering")
+    command = command.expand(horizon, -1, -1)
+    style = torch.zeros_like(done)
+    if self.discriminator is not None:
+      features = self.features(
+        torch.cat((initial_rep.unsqueeze(0), rollout["rep"]), dim=0)
+      )
+      style_command = (
+        command
+        if recovering is None
+        else command.masked_fill(recovering[..., None], 0.0)
+      )
+      pairs = self.features.pair(features[:-1], features[1:], style_command, recovering)
+      style = style_reward(self.discriminator(pairs))
+    actions = rollout["action"]
+    previous_actions = torch.cat((start["prev_action"].unsqueeze(0), actions[:-1]))
+    reward = self.task.task(
+      rollout["aux"],
+      rollout["rep"],
+      command,
+      actions,
+      previous_actions,
+      recovering=recovering,
+    )
+    # Immediate fall transitions keep tracking/style scores but earn no alive bonus.
+    reward = self.rep.dt * (
+      reward
+      - (self.task.cfg.alive + self.task.cfg.fall_penalty) * done
+      + amp_weight * style
+    )
+    return TensorDict(
+      {"critic": rollout["critic"], "reward": reward, "done": done, "style": style},
+      batch_size=rollout.batch_size,
+    ), last
 
 
 def survival_weights(dones):
@@ -279,6 +300,48 @@ class BpttAgent:
       actor.parameters(), lr=cfg.learning_rate, betas=(0.9, 0.95)
     )
     self.critic_optimizer = torch.optim.Adam(critic.parameters(), lr=cfg.learning_rate)
+    self._graph_horizon = cfg.imagination_horizon
+    self._rollout_keys = (
+      "state",
+      "command",
+      "sim_ctx",
+      "prev_action",
+      "history",
+      "encoder_bias",
+    )
+    if cfg.recovery_budget:
+      self._rollout_keys += ("recovery_mask", "recovery_elapsed")
+    self._rollout_graph = None
+    if cfg.cuda_graphs and not cfg.compile_fk:
+      models = (imagination.dynamics,)
+      if imagination.discriminator is not None:
+        models += (imagination.discriminator,)
+      self._rollout_graph = RolloutGraph(self._rollout_at_full_horizon, actor, *models)
+
+  def _rollout_at_full_horizon(self, weight, *inputs):
+    start = TensorDict(
+      dict(zip(self._rollout_keys, inputs, strict=True)), batch_size=inputs[0].shape[:1]
+    )
+    frames, last = self.imagination.rollout(
+      self.actor, start, self._graph_horizon, weight
+    )
+    return frames["critic"], frames["reward"], frames["done"], frames["style"], last
+
+  def _rollout(self, start, horizon, amp_weight):
+    if (
+      self._rollout_graph is None
+      or horizon != self._graph_horizon
+      or not start["state"].is_cuda
+    ):
+      return self.imagination.rollout(self.actor, start, horizon, amp_weight)
+    weight = start["state"].new_full((), amp_weight)
+    critic, reward, done, style, last = self._rollout_graph(
+      weight, *(start[key] for key in self._rollout_keys)
+    )
+    return TensorDict(
+      {"critic": critic, "reward": reward, "done": done, "style": style},
+      batch_size=(horizon, len(start)),
+    ), last
 
   def actor_step(self, start, horizon, amp_weight):
     wm = self.imagination.dynamics
@@ -291,7 +354,7 @@ class BpttAgent:
     self.critic.eval().requires_grad_(False)
     anchor_loss = None
     try:
-      frames, last = self.imagination.rollout(self.actor, start, horizon, amp_weight)
+      frames, last = self._rollout(start, horizon, amp_weight)
       before, alive = survival_weights(frames["done"])
       discount = self.cfg.gamma ** torch.arange(horizon, device=last.device)
       bootstrap = (
@@ -325,7 +388,15 @@ class BpttAgent:
     }
     if anchor_loss is not None:
       stats["actor_anchor_mse"] = anchor_loss.detach()
-    return frames.detach(), last.detach(), stats
+    frames, last = frames.detach(), last.detach()
+    if (
+      self._rollout_graph is not None
+      and last.is_cuda
+      and horizon == self._graph_horizon
+    ):
+      # The next replay overwrites the graph's outputs.
+      frames, last = frames.clone(), last.clone()
+    return frames, last, stats
 
   def _value_ceiling(self, amp_weight):
     reward = self.cfg.reward

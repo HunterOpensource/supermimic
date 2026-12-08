@@ -29,8 +29,8 @@ from supermimic.amp.policy import (
   history_step,
   value_input,
 )
+from supermimic.amp.rollout_graph import AmpWorldModelLearner
 from supermimic.amp.simulation import LocomotionSim
-from supermimic.learners.wm_learner import WorldModelLearner
 from supermimic.models import build_mlp
 from supermimic.replay_buffer import FieldSpec, ReplayBuffer
 
@@ -82,6 +82,8 @@ class Trainer:
         cfg.rsi_delay_steps,
       )
     self.actor = make_actor(cfg, sim)
+    if cfg.freeze_actor_normalizer:
+      self.actor.normalizer.until = 0
     critic_dim = sim.rep.rep_state_dim + 3 + sim.context.shape[-1] + sim.num_actions
     if cfg.recovery_budget:
       critic_dim += 2
@@ -137,8 +139,8 @@ class Trainer:
         schema["recovery_elapsed"] = FieldSpec(dtype=torch.long)
       self.replay = ReplayBuffer(schema, cfg.buffer_size, cfg.num_envs, self.device)
       dynamics = sim.dynamics()
-      self.world_model = WorldModelLearner(
-        dynamics, sim.rep, cfg.wm, device=self.device, eager_checked=True
+      self.world_model = AmpWorldModelLearner(
+        dynamics, sim.rep, cfg.wm, device=self.device, cuda_graphs=cfg.cuda_graphs
       )
       imagination = Imagination(
         dynamics, sim.rep, sim.features, self.discriminator, self.task, sim.noise
@@ -153,10 +155,11 @@ class Trainer:
   @torch.no_grad()
   def collect(self):
     sim, cfg = self.sim, self.cfg
+    steps = cfg.steps_per_update
     frames, transitions, errors, pushes = [], [], [], []
-    for _ in range(cfg.rollout_steps):
+    amp_states, amp_successors, commands, recovery_steps = [], [], [], []
+    for _ in range(steps):
       state = sim.observations["full_state"].clone()
-      rep = sim.rep.represent(state)
       command, previous = sim.command.clone(), sim.last_action
       history = self.history
       cohort, elapsed, recovering = None, None, None
@@ -178,19 +181,16 @@ class Trainer:
       next_state = sim.observations["full_state"]
       if not torch.isfinite(next_state).all():
         raise FloatingPointError("Simulator returned a non-finite physical state")
-      successor = sim.rep.represent(next_state)
       errors.append((sim.task_twist()[:, [0, 1, 5]] - command).square())
-      style_command = command
       if cfg.recovery_budget:
         recovering = sim.recovery_elapsed > 0
-        style_command = command.masked_fill(recovering[:, None], 0.0)
       if self.discriminator is not None:
-        pair = sim.features.transition(rep, successor, style_command, recovering)
-        transitions.append(pair)
-        count = self.deterministic_envs or cfg.num_envs
-        self.amp_replay.insert(
-          pair[:count], recovering[:count] if recovering is not None else None
-        )
+        amp_states.append(state)
+        # The successor must be the physical state before any episode reset.
+        amp_successors.append(next_state.clone())
+        commands.append(command)
+        if recovering is not None:
+          recovery_steps.append(recovering)
       if self.replay is not None:
         fields = {
           "state": state,
@@ -207,6 +207,8 @@ class Trainer:
         if cfg.recovery_budget:
           fields.update(recovery_mask=cohort, recovery_elapsed=elapsed)
       else:
+        rep = sim.rep.represent(state)
+        successor = sim.rep.represent(next_state)
         value_obs = value_input(
           rep, command, sim.context, previous, self.task.recovery_value(cohort, elapsed)
         )
@@ -257,13 +259,26 @@ class Trainer:
       self.episode_length.masked_fill_(done, 0)
       # Preserve the exact noisy frame for every continuing environment.
       post = sim.sensor()
-      sim.reset_done(done)
-      if done.any():
+      if sim.reset_done(done):
         post = torch.where(done[:, None], sim.sensor(), post)
       self.history = torch.where(
         done[:, None, None], post[:, None], history_step(history, post)
       )
-    self.env_steps += cfg.rollout_steps * cfg.num_envs
+    if self.discriminator is not None:
+      states = torch.stack((torch.stack(amp_states), torch.stack(amp_successors)))
+      current, successor = sim.features(sim.rep.represent(states)).unbind(0)
+      command = torch.stack(commands)
+      recovering = torch.stack(recovery_steps) if recovery_steps else None
+      if recovering is not None:
+        command = command.masked_fill(recovering[..., None], 0.0)
+      pairs = sim.features.pair(current, successor, command, recovering)
+      count = self.deterministic_envs or cfg.num_envs
+      self.amp_replay.insert(
+        pairs[:, :count].flatten(0, 1),
+        recovering[:, :count].flatten() if recovering is not None else None,
+      )
+      transitions = list(pairs.unbind(0))
+    self.env_steps += steps * cfg.num_envs
     errors = torch.stack(errors)
     count = torch.as_tensor(self.finished_episodes, device=self.device).clamp_min(1)
     stats = {
@@ -351,6 +366,9 @@ class Trainer:
     if cfg.uses_bptt:
       wm_ready, wm_stats = self._update_world_model(frames)
       stats.update(wm_stats)
+      if cfg.replay_ratio is not None and not wm_ready:
+        # Short collects and fresh replay after resume can delay the first valid batch.
+        self.phase_start_iteration += 1
     warmup = cfg.wm_warmup if cfg.uses_bptt else 0
     phase_iteration = self.iteration - self.phase_start_iteration
     amp_active = cfg.uses_amp and phase_iteration >= warmup and wm_ready
@@ -376,7 +394,7 @@ class Trainer:
       )
       with torch.no_grad():
         scores = style_reward(self.discriminator(torch.cat(transitions))).view(
-          cfg.rollout_steps, cfg.num_envs
+          len(frames), cfg.num_envs
         )
         policy_envs = self.deterministic_envs or cfg.num_envs
         stats["real_amp_reward"] = scores[:, :policy_envs].mean()
@@ -428,6 +446,7 @@ class Trainer:
         )
     stats["amp_weight"] = weight if phase_iteration >= joint_start else 0.0
     stats["imagination_horizon"] = horizon if cfg.uses_bptt else 0
+    stats["rollout_steps"] = len(frames)
     self.iteration += 1
     return stats
 

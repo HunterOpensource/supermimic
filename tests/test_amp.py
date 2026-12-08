@@ -24,10 +24,11 @@ from supermimic.amp.policy import (
   ppo_advantages,
   survival_weights,
 )
+from supermimic.amp.rollout_graph import RolloutGraph
 from supermimic.amp.simulation import DelayedTerminationManager, LocomotionSim
 from supermimic.amp.trainer import Trainer
 from supermimic.learners.learner_utils import _optimize_step
-from supermimic.models import Dynamics, build_mlp
+from supermimic.models import Dynamics, _CudaGraphNormalization, build_mlp
 from supermimic.representations import create_representation
 
 MJCF = """
@@ -216,8 +217,13 @@ def test_amp_replay_wraps_and_discriminator_learns_with_penalty():
   torch.testing.assert_close(
     replay.data.sort(dim=0).values, torch.arange(12, 32).float().reshape(10, 2)
   )
-  replay.insert(torch.arange(40, 72).float().reshape(16, 2))
-  assert replay.sample(100)[:, 0].min() >= 52
+  values = torch.arange(40, 72).float().reshape(16, 2)
+  recovery = torch.arange(16) % 3 == 0
+  replay.insert(values, recovery)
+  oldest_first = (replay.cursor + torch.arange(10)) % 10
+  assert replay.cursor == 2
+  torch.testing.assert_close(replay.data[oldest_first], values[-10:])
+  torch.testing.assert_close(replay.recovering[oldest_first], recovery[-10:])
 
   cfg = DiscriminatorCfg(
     hidden_dims=(16,), learning_rate=0.03, gradient_penalty_coef=1.0
@@ -304,6 +310,27 @@ def test_bootstrap_masks_and_abort_on_bad_gradients():
     _optimize_step([optimizer], p.sqrt(), [p], max_norm=1.0, check_finite=True)
   assert p == 0
   assert not optimizer.state
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph requires a GPU")
+def test_rollout_graph_reads_updated_weights_and_normalizer():
+  norm = _CudaGraphNormalization(3)
+  layer = torch.nn.Linear(3, 2)
+  model = torch.nn.Sequential(norm, layer).cuda()
+  rollout = RolloutGraph(model.forward, model)
+  for _ in range(2):
+    samples = torch.randn(16, 3, device="cuda")
+    norm.update(samples)
+    expected = model(samples)
+    expected_grad = torch.autograd.grad(expected.square().mean(), model.parameters())
+    expected = expected.detach()
+    actual = rollout(samples)
+    torch.testing.assert_close(actual, expected)
+    actual_grad = torch.autograd.grad(actual.square().mean(), model.parameters())
+    torch.testing.assert_close(actual_grad, expected_grad)
+    with torch.no_grad():
+      layer.weight.add_(0.1)
+  assert rollout.graph is not None
 
 
 def test_recovery_delay_gates_imagination_and_clears_on_timeout(small_robot):
@@ -432,11 +459,13 @@ def make_amp_trainer(small_robot):
 
     def reset_done(self, done):
       assert not done.any()
+      return False
 
   def make(anchor_weight=0.0):
     cfg = AmpConfig(
       num_envs=4,
       rollout_steps=3,
+      replay_ratio=None,
       actor_anchor_weight=anchor_weight,
       actor_hidden_dims=(8,),
       critic_hidden_dims=(8,),
@@ -465,6 +494,65 @@ def test_bptt_amp_keeps_exploration_out_of_discriminator_replay(make_amp_trainer
   torch.testing.assert_close(
     trainer.replay._storage["action"][:, 0], frames[0]["action"]
   )
+
+
+def test_supermimic_replay_ratio_uses_world_model_frame_budget():
+  cfg = AmpConfig(num_envs=4096)
+  cfg.wm.batch_size = 4096
+  assert cfg.replay_ratio == 16
+  cfg.validate()
+  assert cfg.steps_per_update == 4
+  cfg.num_envs = 8192
+  assert cfg.steps_per_update == 2
+  cfg.method = "ppo_amp"
+  cfg.validate()
+  assert cfg.steps_per_update == 24
+  cfg.method = "bptt_amp"
+  cfg.replay_ratio = None
+  cfg.validate()
+  assert cfg.steps_per_update == 24
+  cfg.replay_ratio = 0
+  with pytest.raises(ValueError, match="Replay ratio must be finite and positive"):
+    cfg.validate()
+
+
+def test_replay_ratio_warmup_waits_for_world_model_windows(make_amp_trainer):
+  trainer = make_amp_trainer()
+  cfg = trainer.cfg
+  cfg.wm.num_batches = 1
+  cfg.wm.batch_size = cfg.num_envs
+  cfg.replay_ratio = cfg.wm.horizon
+  for _ in range(cfg.wm.horizon - 1):
+    stats = trainer.train_iteration()
+    assert stats["rollout_steps"] == 1
+    assert trainer.phase_start_iteration == trainer.iteration
+  assert "Loss/state" in trainer.train_iteration()
+  assert trainer.iteration - trainer.phase_start_iteration == 1
+  assert trainer.env_steps == cfg.num_envs * trainer.iteration
+
+
+def test_batched_amp_features_keep_physical_successor_at_reset(make_amp_trainer):
+  trainer = make_amp_trainer()
+  sim = trainer.sim
+  step = sim.step
+  expected = []
+
+  def step_with_terminal(action):
+    current = sim.rep.represent(sim.observations["full_state"])
+    applied, terminal, timeout = step(action)
+    terminal[0] = True
+    successor = sim.rep.represent(sim.observations["full_state"])
+    expected.append(sim.features.transition(current, successor))
+    return applied, terminal, timeout.clone().zero_()
+
+  def reset_done(done):
+    sim.observations["full_state"][done, 7:9] = 1.5
+    return True
+
+  sim.step = step_with_terminal
+  sim.reset_done = reset_done
+  _, transitions, _ = trainer.collect()
+  torch.testing.assert_close(torch.stack(transitions), torch.stack(expected))
 
 
 def test_reset_amp_preserves_actor_dynamics_and_restarts_curriculum(

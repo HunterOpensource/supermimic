@@ -3,11 +3,11 @@
 import math
 
 import torch
-from rsl_rl.modules import EmpiricalNormalization
 from torch import nn
 
 from supermimic.amp.config import DiscriminatorCfg
 from supermimic.learners.learner_utils import _optimize_step
+from supermimic.models import _CudaGraphNormalization
 
 
 def style_reward(score: torch.Tensor) -> torch.Tensor:
@@ -19,7 +19,7 @@ class Discriminator(nn.Module):
   def __init__(self, width: int, cfg: DiscriminatorCfg):
     super().__init__()
     self.cfg = cfg
-    self.normalizer = EmpiricalNormalization(width)
+    self.normalizer = _CudaGraphNormalization(width)
     activation = {"elu": nn.ELU, "relu": nn.ReLU, "gelu": nn.GELU}[cfg.activation]
     layers = []
     for hidden in cfg.hidden_dims:
@@ -90,12 +90,11 @@ class AmpReplay:
       raise ValueError("Recovery labels must match the AMP transitions")
     capacity = len(self.data)
     values = transitions[-capacity:]
-    slots = (
-      torch.arange(len(values), device=self.data.device) + self.cursor
-    ) % capacity
+    start = self.cursor + len(transitions) - len(values)
+    slots = (torch.arange(len(values), device=self.data.device) + start) % capacity
     self.data[slots] = values
     self.recovering[slots] = False if recovering is None else recovering[-capacity:]
-    self.cursor = (self.cursor + len(values)) % capacity
+    self.cursor = (self.cursor + len(transitions)) % capacity
     self.size = min(capacity, self.size + len(values))
 
   def sample(self, count: int, *, with_recovery: bool = False):

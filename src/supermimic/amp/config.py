@@ -1,5 +1,6 @@
 """Configuration for the four locomotion baselines."""
 
+import math
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -73,6 +74,7 @@ class AmpConfig:
   num_envs: int = 512
   iterations: int = 10000
   rollout_steps: int = 24
+  replay_ratio: float | None = 16
   buffer_size: int = 256
   history_length: int = 4
   actor_hidden_dims: tuple[int, ...] = (512, 256, 128)
@@ -80,6 +82,7 @@ class AmpConfig:
   dynamics_hidden_dims: tuple[int, ...] = (512, 512, 512)
   learning_rate: float = 2e-4
   actor_anchor_weight: float = 0.0
+  freeze_actor_normalizer: bool = False
   action_bound: float = 3.0
   exploration_std: float = 0.30
   gamma: float = 0.99
@@ -113,6 +116,8 @@ class AmpConfig:
   eval_interval: int = 100
   eval_steps: int = 250
   compile_fk: bool = False
+  cuda_graphs: bool = True
+  kinematic_refresh: bool = False
   wm: WorldModelLearnerCfg = field(
     default_factory=lambda: WorldModelLearnerCfg(
       num_batches=4, batch_size=512, horizon=13
@@ -138,6 +143,14 @@ class AmpConfig:
   def imagination_horizon(self) -> int:
     return min(self.bptt_horizon_end, self.wm.horizon - 1)
 
+  @property
+  def steps_per_update(self) -> int:
+    if not self.uses_bptt or self.replay_ratio is None:
+      return self.rollout_steps
+    # SuperMimic budgets sampled world-model frames per fresh simulator frame.
+    sampled_frames = self.wm.num_batches * self.wm.batch_size * self.wm.horizon
+    return max(1, math.ceil(sampled_frames / (self.num_envs * self.replay_ratio)))
+
   def validate(self) -> None:
     if self.robot not in ROBOTS or self.method not in METHODS:
       raise ValueError(f"Expected robot in {ROBOTS} and method in {METHODS}")
@@ -161,6 +174,8 @@ class AmpConfig:
     )
     if min(positive) < 1 or self.eval_interval < 0:
       raise ValueError("Invalid batch, buffer, iteration or interval size")
+    if self.replay_ratio is not None and not 0 < self.replay_ratio < math.inf:
+      raise ValueError("Replay ratio must be finite and positive")
     if (
       not 2 <= self.wm.horizon <= self.buffer_size
       or self.history_length > self.buffer_size

@@ -10,7 +10,8 @@ from supermimic.utils.gencoord_helpers import decompose_rep_state
 
 def heading_twist(quat, linear, angular):
   """Heading-frame linear velocity, local roll/pitch rates and world yaw rate."""
-  forward = quat.new_tensor([1.0, 0.0, 0.0]).expand_as(linear)
+  forward = torch.zeros_like(linear)
+  forward[..., 0] = 1.0
   heading = quat_apply(quat, forward)[..., :2]
   norm_sq = heading.square().sum(-1, keepdim=True)
   # Heading is undefined with the torso pointing straight up or down.
@@ -106,7 +107,8 @@ class AmpFeatures(nn.Module):
     points, radii = collision_geometry
     positions, rotations = bodies[:2]
     rotations = rotations[..., :2, :]
-    world_up = rotations.new_tensor([0.0, 0.0, 1.0]).expand_as(rotations[..., :3])
+    world_up = torch.zeros_like(rotations[..., :3])
+    world_up[..., 2] = 1.0
     up_in_foot = quat_apply_inverse(rotations, world_up)
     local_z = torch.einsum("...fc,fpc->...fp", up_in_foot, points) - radii
     return positions[..., :2, 2] + local_z.amin(-1)

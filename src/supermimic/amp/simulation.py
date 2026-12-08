@@ -3,8 +3,10 @@
 import math
 
 import mujoco
+import mujoco_warp as mjwarp
 import numpy as np
 import torch
+import warp as wp
 from mjlab.asset_zoo import robots
 from mjlab.envs import ManagerBasedRlEnv, mdp
 from mjlab.envs.mdp import dr
@@ -32,6 +34,20 @@ ROBOT_ASSETS = {
 }
 FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
 CONTACT = "amp_feet"
+
+
+def _capture_kinematic_refresh(physics) -> None:
+  """Refresh post-step poses and velocities for BPTT collection."""
+  model, data = physics.wp_model, physics.wp_data
+  if not physics.use_cuda_graph or (
+    model.opt.enableflags & int(mujoco.mjtEnableBit.mjENBL_SLEEP)
+  ):
+    return
+  with wp.ScopedDevice(physics.wp_device), wp.ScopedCapture() as capture:
+    mjwarp.kinematics(model, data)
+    mjwarp.com_pos(model, data)
+    mjwarp.com_vel(model, data)
+  physics.forward_graph = capture.graph
 
 
 def _foot_collision_geometry(model, foot_ids, device):
@@ -284,6 +300,8 @@ class LocomotionSim:
     env_cfg = env_config(cfg, evaluation=evaluation, viewer=viewer)
     env_cfg.scene.num_envs = cfg.num_envs
     self.env = ManagerBasedRlEnv(env_cfg, device=device)
+    if cfg.kinematic_refresh and cfg.uses_bptt and not (evaluation or viewer):
+      _capture_kinematic_refresh(self.env.sim)
     self.env.amp_push = torch.zeros(cfg.num_envs, device=device, dtype=torch.bool)
     self.robot = self.env.scene["robot"]
     self.num_actions = self.env.action_manager.total_action_dim
@@ -464,11 +482,13 @@ class LocomotionSim:
     # mjlab reuses the manager masks. PPO and evaluation keep a time series.
     return applied, terminal.clone(), timeout.clone()
 
-  def reset_done(self, done: torch.Tensor) -> None:
+  def reset_done(self, done: torch.Tensor) -> bool:
     ids = done.nonzero().flatten()
-    if len(ids):
-      self.observations, _ = self.env.reset(env_ids=ids)
+    if not len(ids):
+      return False
+    self.observations, _ = self.env.reset(env_ids=ids)
     self.last_action = torch.where(done[:, None], 0.0, self.last_action)
+    return True
 
   def enable_rsi(
     self,
