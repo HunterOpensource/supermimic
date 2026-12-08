@@ -66,3 +66,17 @@ SuperMimic contains code inspired by these projects:
 Copyright 2026 The SuperMimic Authors.
 
 Released under the [Apache License 2.0](LICENSE).
+
+## SuperMimic-AMP
+
+SuperMimic-AMP adds velocity-conditioned locomotion for Unitree G1,
+Hunter130 25DoF, Hunter130 29DoF, and Hunter130S. The actor takes proprioception
+history and a torso-heading velocity command. Training supports SuperMimic BPTT
+and matched PPO baselines, each with optional AMP.
+
+```bash
+uv run --no-sync python -m supermimic.scripts.train_amp --smoke --robot g1
+```
+
+See [SuperMimic-AMP training and verification](docs/supermimic_amp.md) and the
+[local source analysis](docs/supermimic_amp_architecture.md).
