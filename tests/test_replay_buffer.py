@@ -396,3 +396,29 @@ def test_sample_causal_pads_at_buffer_start():
   assert (stamps <= newest[:, None]).all() and (stamps >= 0).all()
   # Sampling the very first frame pads every predecessor slot.
   assert padded[at_start][:, :-1].all()
+
+
+def test_optional_dynamics_boundary_keeps_episode_history():
+  schema = _schema() | {"push": FieldSpec(dtype=torch.bool)}
+  buffer = ReplayBuffer(schema, buffer_size=5, num_envs=1)
+  for t in range(4):
+    buffer.insert(_step_td(1, float(t)).set("push", torch.tensor([t == 1])))
+  windows = buffer.sample(2, 64, extra_boundary="push")
+  assert not (windows["state"][:, 0, 0] == 1).any()
+  # The push occurred inside the same episode, so causal history still spans it.
+  history, _ = buffer.sample_causal(4, 128)
+  full = history["state"][:, -1, 0] == 3
+  assert full.any()
+  torch.testing.assert_close(
+    history["state"][full, :, 0], torch.arange(4).float().expand(full.sum(), 4)
+  )
+
+
+def test_causal_window_uses_requested_environments():
+  buffer = ReplayBuffer(_schema(), buffer_size=5, num_envs=3)
+  for t in range(4):
+    td = _step_td(3, float(t))
+    td["state"] += 10 * torch.arange(3)[:, None]
+    buffer.insert(td)
+  history, _ = buffer.sample_causal(3, 32, env_ids=torch.tensor([1]))
+  assert ((history["state"] >= 10) & (history["state"] < 14)).all()

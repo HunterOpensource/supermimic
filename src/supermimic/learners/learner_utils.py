@@ -42,15 +42,21 @@ def _optimize_step(
   params: Iterable[torch.Tensor] | None = None,
   max_norm: float | None = None,
   clip_value: float = 0.0,
+  *,
+  check_finite: bool = False,
 ) -> torch.Tensor | None:
   """Run one optimizer step: zero_grad -> backward -> optional clip -> step."""
+  if check_finite and not torch.isfinite(loss):
+    raise FloatingPointError(f"Non-finite training loss: {loss.detach()}")
   for optimizer in optimizers:
     optimizer.zero_grad(set_to_none=True)
   loss.backward()
   grad_norm = None
   if params is not None and max_norm is not None:
-    # Don't set error_if_nonfinite=True: it forces a per-step CPU<->GPU sync.
-    grad_norm = torch.nn.utils.clip_grad_norm_(params, max_norm=max_norm)
+    # Captured updates skip the per-step host sync from error_if_nonfinite.
+    grad_norm = torch.nn.utils.clip_grad_norm_(
+      params, max_norm=max_norm, error_if_nonfinite=check_finite
+    )
     if clip_value > 0:
       torch.nn.utils.clip_grad_value_(params, clip_value)
   for optimizer in optimizers:

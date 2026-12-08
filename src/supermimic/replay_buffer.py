@@ -52,7 +52,11 @@ class ReplayBuffer:
     self.num_transitions = min(self.buffer_size, self.num_transitions + 1)
 
   def sample_causal(
-    self, sequence_length: int, batch_size: int
+    self,
+    sequence_length: int,
+    batch_size: int,
+    *,
+    env_ids: torch.Tensor | None = None,
   ) -> tuple[TensorDict, torch.Tensor]:
     """Sample a window of ``L`` frames ENDING at a uniformly-drawn filled frame.
 
@@ -62,6 +66,7 @@ class ReplayBuffer:
     the episode start (a stored ``terminated``/``truncated``) or before the
     oldest filled frame are clamped to the first in-episode frame, matching the
     real-sim history ring's reset padding.
+    Pass a nonempty vector of environment IDs to sample only from those worlds.
 
     Returns ``(window, padded)``: the ``(B, L)`` window and a ``(B, L)`` bool
     mask that is ``True`` on the clamp-padded slots, so the caller can noise the
@@ -74,7 +79,9 @@ class ReplayBuffer:
     if n < 1:
       raise RuntimeError("sample_causal on empty buffer")
     base = self._step if n == T else 0
-    env_idx = torch.randint(E, (B,), device=dev)
+    env_idx = torch.randint(E if env_ids is None else len(env_ids), (B,), device=dev)
+    if env_ids is not None:
+      env_idx = env_ids[env_idx]
     current_age = torch.randint(n, (B,), device=dev)
     ages = current_age[:, None] + (
       torch.arange(L, device=dev) - (L - 1)
@@ -93,7 +100,10 @@ class ReplayBuffer:
     slot = (base + torch.where(reachable, ages, first_age)) % T
     return self._storage[env_idx[:, None], slot], ~reachable
 
-  def sample(self, sequence_length: int, batch_size: int) -> TensorDict:
+  def sample(
+    self, sequence_length: int, batch_size: int, *, extra_boundary: str | None = None
+  ) -> TensorDict:
+    """Draw in-episode sequences, optionally splitting on a stored transition flag."""
     L, B, E, T = sequence_length, batch_size, self.num_envs, self.buffer_size
     dev, n = self.device, self.num_transitions
     if L > T:
@@ -102,9 +112,10 @@ class ReplayBuffer:
     # In age-space windows are linear, so wrap and warm-up collapse into one predicate.
     base = self._step if n == T else 0
     ages = torch.arange(T, device=dev)
-    ended = (self._storage["terminated"] | self._storage["truncated"])[
-      :, (base + ages) % T
-    ].long()
+    boundaries = self._storage["terminated"] | self._storage["truncated"]
+    if extra_boundary is not None:
+      boundaries = boundaries | self._storage[extra_boundary]
+    ended = boundaries[:, (base + ages) % T].long()
     # Interior [a, a+L-2] is done-free iff c[a+L-1] == c[a] (c is cumsum with leading 0).
     c = torch.cat(
       [ended.new_zeros(E, 1), ended.cumsum(1), ended.new_zeros(E, L - 1)], dim=1

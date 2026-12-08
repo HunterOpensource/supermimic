@@ -52,11 +52,14 @@ class WorldModelLearner:
     representation: StateRepresentation,
     cfg: WorldModelLearnerCfg,
     device: str = "cpu",
+    *,
+    eager_checked: bool = False,
   ) -> None:
     self.dynamics = dynamics
     self.representation = representation
     self.cfg = cfg
     self.device = device
+    self.eager_checked = eager_checked
 
     self._all_params = list(dynamics.parameters())
     self.optimizers = build_optimizers([dynamics], self.cfg.lr, device=self.device)
@@ -67,9 +70,10 @@ class WorldModelLearner:
       for name, attr in representation.LOSS_WEIGHT_CONFIG.items()
     }
 
-    self._compiled_rollout = torch.compile(self._rollout)
-    self._compiled_compute_losses = torch.compile(self._compute_losses)
-    self._compiled_represent = torch.compile(self.representation.represent)
+    compile_fn = torch.compile if not eager_checked else lambda fn: fn
+    self._compiled_rollout = compile_fn(self._rollout)
+    self._compiled_compute_losses = compile_fn(self._compute_losses)
+    self._compiled_represent = compile_fn(self.representation.represent)
     self._captured_update = CapturedUpdate(
       self._update_from,
       lambda: graph_state([dynamics, representation], self.optimizers),
@@ -103,6 +107,8 @@ class WorldModelLearner:
     for p in self._all_params:
       p.requires_grad_(True)
     batches = torch.stack([td.select("state", "action", "sim_ctx") for td in data])
+    if self.eager_checked:
+      return self._update_from(batches)
     return self._captured_update(batches)
 
   def _update_from(self, batches: TensorDict) -> dict[str, torch.Tensor]:
@@ -133,7 +139,13 @@ class WorldModelLearner:
       )
 
       # 3. Backprop
-      _optimize_step(self.optimizers, loss_state, self._all_params, max_norm=1.0)
+      _optimize_step(
+        self.optimizers,
+        loss_state,
+        self._all_params,
+        max_norm=1.0,
+        check_finite=self.eager_checked,
+      )
 
       # 4. Logging
       stats.append(torch.cat([loss_state.unsqueeze(0), group_mse]).detach())
