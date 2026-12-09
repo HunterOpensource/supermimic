@@ -29,7 +29,7 @@ from mjlab.rl.exporter_utils import attach_metadata_to_onnx, get_base_metadata
 from mjlab.tasks.tracking.mdp import MotionCommand
 
 from supermimic.models import MultiEncoderAE
-from supermimic.representations import term_major_to_temporal
+from supermimic.representations import GOAL_FRAME_STRIDE, term_major_to_temporal
 
 
 def _export_onnx(
@@ -223,6 +223,10 @@ def _export_motion(
   wrapper = _MotionDeployWrapper(actor, env, "motion", term_widths)
   onnx_path = _export_motion_graph(wrapper, path, filename)
   metadata = _tracking_metadata(env, run_name)
+  command_cfg = env.observation_manager.get_term_cfg("goal", "command")
+  metadata["goal_frame_stride"] = command_cfg.params.get(
+    "goal_frame_stride", GOAL_FRAME_STRIDE
+  )
   actor_terms = list(metadata["observation_names"])
   actor_goal_names = [
     n

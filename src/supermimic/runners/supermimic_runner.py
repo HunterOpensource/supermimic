@@ -22,7 +22,11 @@ from supermimic.learners.policy_learner import (
 from supermimic.learners.wm_learner import WorldModelLearner, WorldModelLearnerCfg
 from supermimic.models import Dynamics, MultiEncoderAE, build_mlp
 from supermimic.replay_buffer import FieldSpec, ReplayBuffer
-from supermimic.representations import StateRepresentation, create_representation
+from supermimic.representations import (
+  GOAL_FRAME_STRIDE,
+  StateRepresentation,
+  create_representation,
+)
 from supermimic.runners.exporter import export_actor_as_onnx
 from supermimic.runners.reset_sampling import ReturnSampler, ReturnSamplerCfg
 from supermimic.sim_context import SimContext
@@ -59,6 +63,8 @@ class SuperMimicRunnerCfg:
   log_interval: int = 10
   save_interval: int = 1000
   history_length: int = 1
+  goal_frame_stride: int = GOAL_FRAME_STRIDE
+  """Spacing in reference frames between consecutive motion goal samples."""
   termination_softness: float = 0.05
   dynamics_hidden_dims: tuple[int, ...] = (2048, 2048, 2048)
   wm: WorldModelLearnerCfg = field(default_factory=WorldModelLearnerCfg)
@@ -84,6 +90,10 @@ class SuperMimicRunnerCfg:
   train.py resolves this into the motion command's cfg before the env is built
   ('return' drives mjlab's 'external' mode)."""
   return_sampler: ReturnSamplerCfg = field(default_factory=ReturnSamplerCfg)
+
+  def __post_init__(self) -> None:
+    if type(self.goal_frame_stride) is not int or self.goal_frame_stride < 1:
+      raise ValueError("goal_frame_stride must be a positive integer")
 
 
 @dataclass
@@ -121,11 +131,22 @@ def build_world_model(
       "history_length > 1 requires actor_obs='proprio' (--runner.actor-obs proprio)"
     )
 
+  # The observation manager copies its term configs when the env is created.
+  # Keep the live simulator terms and serialized env config in sync.
+  goal_terms = env.unwrapped.cfg.observations["goal"].terms
+  manager = env.unwrapped.observation_manager
+  for name in manager.active_terms["goal"]:
+    params = manager.get_term_cfg("goal", name).params
+    if "goal_frame_stride" in params:
+      params["goal_frame_stride"] = cfg.goal_frame_stride
+      goal_terms[name].params["goal_frame_stride"] = cfg.goal_frame_stride
+
   obs, _ = env.reset()
   num_full_state, num_goals = unpack_obs_dims(obs)
   num_actions = env.num_actions
 
   print(f"[INFO] State Dim: {num_full_state}, Goal Dim: {num_goals}")
+  print(f"[INFO] Motion references are spaced {cfg.goal_frame_stride} frames apart")
 
   sim_context = SimContext.from_env(env.unwrapped)
   sim_ctx_dim = sim_context.output_dim
@@ -144,6 +165,7 @@ def build_world_model(
     actor_obs_mode=cfg.actor_obs,
   ).to(device)
 
+  representation.goal_frame_stride = cfg.goal_frame_stride
   representation.bind(env.unwrapped, sim_context)
 
   print(

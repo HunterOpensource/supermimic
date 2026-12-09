@@ -1,13 +1,40 @@
 """Tests for GenCoordRepresentation and create_representation factory."""
 
+from types import SimpleNamespace
+
 import torch
 
 from supermimic.representations import (
   GenCoordRepresentation,
   MaxCoordRepresentation,
   create_representation,
+  goal_window_indices,
 )
 from tests.conftest import identity_aux
+
+
+def test_motion_goal_stride_applies_to_joints_and_anchor():
+  frame = torch.arange(20, dtype=torch.float32)
+  aux = identity_aux(2)
+  motion = SimpleNamespace(
+    motion_ends=torch.tensor([5, 20]),
+    joint_pos=frame[:, None],
+    joint_vel=-frame[:, None],
+    root_pos_w=torch.stack(
+      (frame, torch.zeros_like(frame), torch.zeros_like(frame)), dim=-1
+    ),
+    root_quat_w=aux[:1, 3:7].expand(20, 4),
+  )
+  times = torch.tensor([2, 5])
+  assert goal_window_indices(motion, times)[1, :4].tolist() == [5, 10, 15, 19]
+
+  rep = GenCoordRepresentation(1, torch.zeros(1))
+  rep.goal_frame_stride = 1
+  wm_goal, actor_goal = rep.compute_wm_goal(motion, times, aux)
+  expected = torch.tensor([[2, 3, 4, 4, 4, 4, 4, 4, 4, 4], list(range(5, 15))])
+  torch.testing.assert_close(actor_goal[:, :20:2], expected.float())
+  torch.testing.assert_close(wm_goal[:, 20:50:3], expected.float())
+
 
 # ---------------------------------------------------------------------------
 # create_representation factory

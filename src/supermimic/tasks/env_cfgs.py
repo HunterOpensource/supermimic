@@ -15,6 +15,7 @@ from mjlab.tasks.tracking.mdp.commands import MotionCommand, MotionCommandCfg
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 
 from supermimic.representations import (
+  GOAL_FRAME_STRIDE,
   PROPRIO_NOISE_HALF_WIDTHS,
   assemble_anchor_window,
   motion_anchor_window,
@@ -84,15 +85,17 @@ body_ang_vel_w = _make_body_obs_fn("robot_body_ang_vel_w")
 
 
 def motion_command_window(
-  env: ManagerBasedRlEnv, command_name: str = "motion"
+  env: ManagerBasedRlEnv,
+  command_name: str = "motion",
+  goal_frame_stride: int = GOAL_FRAME_STRIDE,
 ) -> torch.Tensor:
   """Goal command: joint targets over a future window of reference frames."""
   command = cast(MotionCommand, env.command_manager.get_term(command_name))
-  return motion_goal_window(command.motion, command.time_steps)
+  return motion_goal_window(command.motion, command.time_steps, goal_frame_stride)
 
 
 def _motion_anchor_rel(
-  env: ManagerBasedRlEnv, command_name: str
+  env: ManagerBasedRlEnv, command_name: str, goal_frame_stride: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
   """Windowed motion anchor as ``(rel_pos, rel_ori)`` in the robot root frame.
 
@@ -100,7 +103,9 @@ def _motion_anchor_rel(
   world frame before the relative transform.
   """
   command = cast(MotionCommand, env.command_manager.get_term(command_name))
-  target_pos, target_quat = motion_anchor_window(command.motion, command.time_steps)
+  target_pos, target_quat = motion_anchor_window(
+    command.motion, command.time_steps, goal_frame_stride
+  )
   target_pos = target_pos + env.scene.env_origins[:, None, :]
   return assemble_anchor_window(
     command.robot_anchor_pos_w, command.robot_anchor_quat_w, target_pos, target_quat
@@ -108,17 +113,21 @@ def _motion_anchor_rel(
 
 
 def motion_anchor_pos_b(
-  env: ManagerBasedRlEnv, command_name: str = "motion"
+  env: ManagerBasedRlEnv,
+  command_name: str = "motion",
+  goal_frame_stride: int = GOAL_FRAME_STRIDE,
 ) -> torch.Tensor:
   """Windowed anchor translation relative to the robot root (world-model only)."""
-  return _motion_anchor_rel(env, command_name)[0]
+  return _motion_anchor_rel(env, command_name, goal_frame_stride)[0]
 
 
 def motion_anchor_ori_b(
-  env: ManagerBasedRlEnv, command_name: str = "motion"
+  env: ManagerBasedRlEnv,
+  command_name: str = "motion",
+  goal_frame_stride: int = GOAL_FRAME_STRIDE,
 ) -> torch.Tensor:
   """Windowed anchor orientation (rot6d) relative to the robot root."""
-  return _motion_anchor_rel(env, command_name)[1]
+  return _motion_anchor_rel(env, command_name, goal_frame_stride)[1]
 
 
 # ---------------------------------------------------------------------------
@@ -165,9 +174,14 @@ def _goal_obs_group() -> ObservationGroupCfg:
   """
   return ObservationGroupCfg(
     terms={
-      "command": ObservationTermCfg(func=motion_command_window),
-      "motion_anchor_pos_b": ObservationTermCfg(func=motion_anchor_pos_b),
-      "motion_anchor_ori_b": ObservationTermCfg(func=motion_anchor_ori_b),
+      name: ObservationTermCfg(
+        func=func, params={"goal_frame_stride": GOAL_FRAME_STRIDE}
+      )
+      for name, func in (
+        ("command", motion_command_window),
+        ("motion_anchor_pos_b", motion_anchor_pos_b),
+        ("motion_anchor_ori_b", motion_anchor_ori_b),
+      )
     },
     concatenate_terms=True,
     enable_corruption=False,

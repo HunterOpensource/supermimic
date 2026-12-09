@@ -92,10 +92,9 @@ def create_representation(
 # ---------------------------------------------------------------------------
 # Goal layout constants
 # ---------------------------------------------------------------------------
-# Reference-motion frames exposed in the goal window: a strided future window of
-# NUM_GOAL_FRAMES frames spaced GOAL_FRAME_STRIDE motion steps apart. Motion runs
-# at the control rate (one frame per env step, ~50 Hz / 0.02 s), so stride 5
-# ≈ 0.1 s spacing and a ~0.9 s lookahead with 10 frames.
+# The goal window keeps NUM_GOAL_FRAMES targets at the control rate (one
+# reference frame per environment step). GOAL_FRAME_STRIDE is the default
+# spacing, or about 0.1 s between frames at 50 Hz.
 NUM_GOAL_FRAMES = 10
 GOAL_FRAME_STRIDE = 5
 
@@ -171,7 +170,9 @@ def _assemble_goal(
 
 
 def goal_window_indices(
-  motion: MotionLoader, motion_times: torch.Tensor
+  motion: MotionLoader,
+  motion_times: torch.Tensor,
+  goal_frame_stride: int = GOAL_FRAME_STRIDE,
 ) -> torch.Tensor:
   """Clamped windowed frame indices ``[t, t+stride, ..., t+(N-1)*stride]``, ``(E, N)``.
 
@@ -184,29 +185,33 @@ def goal_window_indices(
   clip = clip.clamp(max=motion.motion_ends.numel() - 1)
   last_valid = motion.motion_ends[clip] - 1
   offsets = (
-    torch.arange(NUM_GOAL_FRAMES, device=motion_times.device) * GOAL_FRAME_STRIDE
+    torch.arange(NUM_GOAL_FRAMES, device=motion_times.device) * goal_frame_stride
   )
   return torch.minimum(motion_times[:, None] + offsets, last_valid[:, None])
 
 
 def motion_goal_window(
-  motion: MotionLoader, motion_times: torch.Tensor
+  motion: MotionLoader,
+  motion_times: torch.Tensor,
+  goal_frame_stride: int = GOAL_FRAME_STRIDE,
 ) -> torch.Tensor:
   """Windowed joint targets as the goal content, ``(E, N * 2J)`` — per frame
   ``[joint_pos(J), joint_vel(J)]``.
   """
-  idx = goal_window_indices(motion, motion_times)
+  idx = goal_window_indices(motion, motion_times, goal_frame_stride)
   frames = torch.cat([motion.joint_pos[idx], motion.joint_vel[idx]], dim=-1)
   return frames.reshape(frames.shape[0], -1)
 
 
 def motion_anchor_window(
-  motion: MotionLoader, motion_times: torch.Tensor
+  motion: MotionLoader,
+  motion_times: torch.Tensor,
+  goal_frame_stride: int = GOAL_FRAME_STRIDE,
 ) -> tuple[torch.Tensor, torch.Tensor]:
   """Motion anchor (the root) world pose ``(pos (E, N, 3), quat (E, N, 4))`` at
   the same windowed indices as :func:`motion_goal_window`.
   """
-  idx = goal_window_indices(motion, motion_times)
+  idx = goal_window_indices(motion, motion_times, goal_frame_stride)
   return motion.root_pos_w[idx], motion.root_quat_w[idx]
 
 
@@ -255,6 +260,7 @@ class StateRepresentation(nn.Module, ABC):
   prediction_dim: int
   num_joints: int
   actor_obs_mode: Literal["rep_state", "proprio"] = "rep_state"
+  goal_frame_stride: int = GOAL_FRAME_STRIDE
 
   # Each channel group's nominal-error field on ``WorldModelLearnerCfg``. Every
   # representation scores the integrated root pose; subclasses add their own.
@@ -393,8 +399,10 @@ class StateRepresentation(nn.Module, ABC):
     The single goal-build path shared by the WM env, the task goal extractor, and
     the viewer so every site produces an identical layout.
     """
-    content = motion_goal_window(motion, motion_times)
-    target_pos, target_quat = motion_anchor_window(motion, motion_times)
+    content = motion_goal_window(motion, motion_times, self.goal_frame_stride)
+    target_pos, target_quat = motion_anchor_window(
+      motion, motion_times, self.goal_frame_stride
+    )
     root_pos, root_quat = aux_state[..., :3], aux_state[..., 3:7]
     return _compiled_assemble_goal(
       content, root_pos, root_quat, target_pos, target_quat

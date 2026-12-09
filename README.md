@@ -38,8 +38,13 @@ Train a world model and policy:
 
 ```bash
 CUDA_VISIBLE_DEVICES=<GPU_ID> uv run src/supermimic/scripts/train.py \
-  <TASK_ID> --runner.run_name <description>
+  <TASK_ID> --runner.run-name <description>
 ```
+
+Set `--runner.goal-frame-stride <n>` to sample the ten reference frames at
+`t, t+n, ..., t+9n`. The default is `5`. Pass `--runner.goal-frame-stride 1`
+for consecutive frames. When continuing from local weights, pass the intended
+stride on the training command.
 
 Play back a trained model:
 

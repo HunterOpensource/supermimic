@@ -27,7 +27,10 @@ def test_roundtrip_identity(policy_cls):
   # Non-default sizes: a rebuild that ignored the config would still match on
   # defaults; the tuple field doubles as the list-vs-tuple coercion check.
   cfg = SuperMimicRunnerCfg(
-    dynamics_hidden_dims=(128, 128), latent_dim=64, policy=policy_cls()
+    dynamics_hidden_dims=(128, 128),
+    latent_dim=64,
+    policy=policy_cls(),
+    goal_frame_stride=1,
   )
   rebuilt = load_runner_cfg({"runner_cfg": _serialized(cfg)})
   assert type(rebuilt.policy) is policy_cls
@@ -45,10 +48,17 @@ def test_missing_fields_warn_with_dotted_paths(capsys):
   raw = _serialized(SuperMimicRunnerCfg())
   del raw["dynamics_hidden_dims"]
   del raw["tasks"]["velocity"]["window_frames"]
-  load_runner_cfg({"runner_cfg": raw})
+  del raw["goal_frame_stride"]
+  cfg = load_runner_cfg({"runner_cfg": raw})
+  assert cfg.goal_frame_stride == 5
   out = capsys.readouterr().out
   assert "dynamics_hidden_dims" in out
   assert "tasks.velocity.window_frames" in out
+
+
+def test_goal_frame_stride_must_be_positive():
+  with pytest.raises(ValueError, match="goal_frame_stride"):
+    SuperMimicRunnerCfg(goal_frame_stride=0)
 
 
 def test_missing_runner_cfg_raises():
