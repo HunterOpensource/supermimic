@@ -16,8 +16,8 @@ Clone both repos as siblings:
 
 ```bash
 mkdir supermimic_ws && cd supermimic_ws
-git clone git@github.com:HybridRobotics/supermimic.git
-git clone git@github.com:HybridRobotics/mjlab_research.git
+git clone git@github.com:HunterOpensource/supermimic.git
+git clone git@github.com:HunterOpensource/mjlab_research.git
 cd supermimic
 ```
 
@@ -27,6 +27,12 @@ Available task IDs:
 
 - `SuperMimic-GenCoord-G1` — generalized coordinates representation
 - `SuperMimic-MaxCoord-G1` — maximal coordinates representation
+- `SuperMimic-GenCoord-Hunter130-25DoF` — generalized coordinates representation
+- `SuperMimic-MaxCoord-Hunter130-25DoF` — maximal coordinates representation
+- `SuperMimic-GenCoord-Hunter130-29DoF` — generalized coordinates representation
+- `SuperMimic-MaxCoord-Hunter130-29DoF` — maximal coordinates representation
+- `SuperMimic-GenCoord-Hunter130S` — generalized coordinates representation
+- `SuperMimic-MaxCoord-Hunter130S` — maximal coordinates representation
 
 Train a world model and policy:
 

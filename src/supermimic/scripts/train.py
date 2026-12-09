@@ -10,6 +10,7 @@ import mjlab.tasks  # noqa: F401
 import tyro
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.tasks.registry import list_tasks, load_env_cfg
+from mjlab.tasks.tracking.mdp.commands import MotionCommandCfg
 
 import supermimic.tasks  # noqa: F401
 from supermimic.runners.supermimic_runner import SuperMimicRunner, SuperMimicRunnerCfg
@@ -36,10 +37,15 @@ class TrainConfig:
   @staticmethod
   def from_task(task_id: str) -> "TrainConfig":
     env_cfg = load_env_cfg(task_id, play=False)
-    return TrainConfig(
+    cfg = TrainConfig(
       env=env_cfg,
       runner=SuperMimicRunnerCfg(),
     )
+    if task_id.endswith(
+      ("-Hunter130", "-Hunter130S", "-Hunter130-25DoF", "-Hunter130-29DoF")
+    ):
+      cfg.registry_name = None
+    return cfg
 
 
 def main() -> None:
@@ -69,27 +75,32 @@ def main() -> None:
   device = setup_device(args.device)
   print(f"[INFO] Loading environment: {chosen_task}")
 
+  command = args.env.commands["motion"]
+  assert isinstance(command, MotionCommandCfg)
   if args.motion_file:
     # Local motions handed straight to MotionLoader (globs/concatenates).
     if "," in args.motion_file:
-      args.env.commands["motion"].motion_file = [
+      command.motion_file = [
         os.path.expanduser(p.strip()) for p in args.motion_file.split(",")
       ]
     else:
-      args.env.commands["motion"].motion_file = os.path.expanduser(args.motion_file)
+      command.motion_file = os.path.expanduser(args.motion_file)
     args.registry_name = None  # avoid linking a stale registry artifact for lineage
     print(f"[INFO] Using local motion file: {args.motion_file}")
   else:
     motion_file = download_registry_motions(args.registry_name)
     if motion_file is not None:
-      args.env.commands["motion"].motion_file = motion_file
+      command.motion_file = motion_file
+
+  if not command.motion_file:
+    raise SystemExit("Provide reference motions with --registry-name or --motion-file.")
 
   # Auto-detect representation from task_id if not explicitly set
   if "MaxCoord" in chosen_task and args.runner.representation == "gencoord":
     args.runner.representation = "maxcoord"
     print("[INFO] Auto-detected maxcoord representation from task_id")
 
-  args.env.commands["motion"].sampling_mode = (
+  command.sampling_mode = (
     "external" if args.runner.sampling_mode == "return" else args.runner.sampling_mode
   )
 
