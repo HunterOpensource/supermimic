@@ -14,6 +14,7 @@ from mjlab.tasks.tracking.mdp.commands import MotionCommand, MotionCommandCfg
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 
 from supermimic.representations import (
+  GOAL_FRAME_STRIDE,
   PROPRIO_NOISE_HALF_WIDTHS,
   motion_anchor_window,
   motion_goal_window,
@@ -78,28 +79,36 @@ body_ang_vel_w = _make_body_obs_fn("robot_body_ang_vel_w")
 
 
 def motion_command_window(
-  env: ManagerBasedRlEnv, command_name: str = "motion"
+  env: ManagerBasedRlEnv,
+  command_name: str = "motion",
+  goal_frame_stride: int = GOAL_FRAME_STRIDE,
 ) -> torch.Tensor:
   """Goal command: joint targets over a future window of reference frames."""
   command = cast(MotionCommand, env.command_manager.get_term(command_name))
-  return motion_goal_window(command.motion, command.time_steps)
+  return motion_goal_window(command.motion, command.time_steps, goal_frame_stride)
 
 
 def motion_anchor_pos_ref(
-  env: ManagerBasedRlEnv, command_name: str = "motion"
+  env: ManagerBasedRlEnv,
+  command_name: str = "motion",
+  goal_frame_stride: int = GOAL_FRAME_STRIDE,
 ) -> torch.Tensor:
   """Windowed anchor position relative to the reference anchor at goal frame 0."""
   command = cast(MotionCommand, env.command_manager.get_term(command_name))
-  pos, quat = motion_anchor_window(command.motion, command.time_steps)
+  pos, quat = motion_anchor_window(
+    command.motion, command.time_steps, goal_frame_stride
+  )
   return pos_in_frame(pos[:, 0], quat[:, 0], pos)
 
 
 def motion_anchor_ori_b(
-  env: ManagerBasedRlEnv, command_name: str = "motion"
+  env: ManagerBasedRlEnv,
+  command_name: str = "motion",
+  goal_frame_stride: int = GOAL_FRAME_STRIDE,
 ) -> torch.Tensor:
   """Windowed anchor orientation (rot6d) relative to the robot root."""
   command = cast(MotionCommand, env.command_manager.get_term(command_name))
-  _, quat = motion_anchor_window(command.motion, command.time_steps)
+  _, quat = motion_anchor_window(command.motion, command.time_steps, goal_frame_stride)
   return rot6d_in_frame(command.robot_anchor_quat_w, quat)
 
 
@@ -166,9 +175,14 @@ def gencoord_env_cfg(
   # The deployed actor's goal: StateRepresentation.compute_goal, reference origin.
   cfg.observations["goal"] = ObservationGroupCfg(
     terms={
-      "command": ObservationTermCfg(func=motion_command_window),
-      "motion_anchor_pos_ref": ObservationTermCfg(func=motion_anchor_pos_ref),
-      "motion_anchor_ori_b": ObservationTermCfg(func=motion_anchor_ori_b),
+      name: ObservationTermCfg(
+        func=func, params={"goal_frame_stride": GOAL_FRAME_STRIDE}
+      )
+      for name, func in (
+        ("command", motion_command_window),
+        ("motion_anchor_pos_ref", motion_anchor_pos_ref),
+        ("motion_anchor_ori_b", motion_anchor_ori_b),
+      )
     },
     concatenate_terms=True,
     enable_corruption=False,

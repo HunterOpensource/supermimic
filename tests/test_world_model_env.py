@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 
 from supermimic.envs.world_model_env import WorldModelEnv, sample_start
@@ -116,20 +117,30 @@ class TestRepresentationApiContract:
   TaskSpec call, against a non-mocked representation.
   """
 
-  def test_sim_goal_group_is_reference_origin_goal(self):
+  @pytest.mark.parametrize("robot,joints", [("unitree_g1", 29), ("hunter130", 25)])
+  @pytest.mark.parametrize("stride", [2, 5])
+  def test_sim_goal_group_is_reference_origin_goal(self, robot, joints, stride):
     env = make_mock_command_env().unwrapped
     command = env.command_manager.get_term.return_value
     motion = command.motion
+    motion.joint_pos = torch.randn(10, joints)
+    motion.joint_vel = torch.randn(10, joints)
     motion.root_pos_w = torch.randn(10, 3)
     motion.root_quat_w = torch.nn.functional.normalize(torch.randn(10, 4), dim=-1)
     command.time_steps = torch.tensor([0, 4, 9])
     aux = torch.cat([torch.randn(3, 3), motion.root_quat_w[[7, 2, 5]]], dim=-1)
     command.robot_anchor_quat_w = aux[:, 3:7]
-    terms = gencoord_env_cfg().observations["goal"].terms
-    sim_goal = torch.cat([term.func(env) for term in terms.values()], dim=-1)
-    goal = GenCoordRepresentation(29, torch.zeros(29)).compute_goal(
-      motion, command.time_steps, aux, "reference"
+    terms = gencoord_env_cfg(robot=robot).observations["goal"].terms
+    for term in terms.values():
+      assert "goal_frame_stride" in term.params
+      term.params["goal_frame_stride"] = stride
+    sim_goal = torch.cat(
+      [term.func(env, **term.params) for term in terms.values()], dim=-1
     )
+    rep = GenCoordRepresentation(joints, torch.zeros(joints))
+    rep.goal_frame_stride = stride
+    goal = rep.compute_goal(motion, command.time_steps, aux, "reference")
+    assert sim_goal.shape == (3, 10 * (2 * joints + 9))
     torch.testing.assert_close(sim_goal, goal)
     assert not terms["motion_anchor_pos_ref"].func(env)[:, :3].any()
 
